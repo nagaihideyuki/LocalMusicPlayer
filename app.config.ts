@@ -10,7 +10,7 @@ const config: ExpoConfig = {
   name: APP_NAME,
   slug: 'crate',
   scheme: 'crate',
-  version: '1.1.0',
+  version: '1.1.1',
   orientation: 'portrait',
   platforms: ['android', 'ios'],
   icon: './assets/images/icon.png',
@@ -19,7 +19,7 @@ const config: ExpoConfig = {
   backgroundColor: '#141210',
   android: {
     package: APP_ID,
-    versionCode: 2,
+    versionCode: 3,
     adaptiveIcon: {
       backgroundColor: '#F2A65A',
       foregroundImage: './assets/images/android-icon-foreground.png',

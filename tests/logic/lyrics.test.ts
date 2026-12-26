@@ -272,11 +272,24 @@ describe('finding lyrics', () => {
     expect(reads).toHaveLength(3);
   });
 
-  test('the file next to the song counts only if the song has no lyrics itself, and may appear later', async () => {
+  test('a file next to the song may appear later', async () => {
     expect(await finder.find(song('none.mp3'))).toBeNull();
     sidecar = '[00:01.00]From\n[00:02.00]the file';
     expect(await finder.find(song('none.mp3'))).toEqual(synced([1, 'From'], [2, 'the file']));
-    expect(await finder.find(song('uslt-plain.mp3', 2))).toMatchObject({ kind: 'plain' });
+  });
+
+  test('lines with times win, and otherwise the tags do', async () => {
+    const plain = await finder.find(song('uslt-plain.mp3'));
+    const timed = await finder.find(song('sylt.mp3', 2));
+    expect([plain?.kind, timed?.kind]).toEqual(['plain', 'synced']);
+
+    sidecar = '[00:01.00]From\n[00:02.00]the file';
+    expect(await finder.find(song('uslt-plain.mp3'))).toEqual(synced([1, 'From'], [2, 'the file']));
+    expect(await finder.find(song('sylt.mp3', 2))).toBe(timed);
+
+    sidecar = 'From\nthe file';
+    expect(await finder.find(song('none.mp3', 3))).toMatchObject({ kind: 'plain', lines: ['From', 'the file'] });
+    expect(await finder.find(song('uslt-plain.mp3'))).toBe(plain);
   });
 
   test('a song that cannot be read has no lyrics for now', async () => {

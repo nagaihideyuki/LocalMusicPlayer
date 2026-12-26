@@ -14,7 +14,10 @@ export interface LyricsPlatform {
 /** Songs whose lyrics stay in memory. */
 const KEPT = 100;
 
-/** Finds the lyrics of songs, in their tags or else in a file next to them. */
+/**
+ * Finds the lyrics of songs, in their tags or in a file next to them. Lines with times win, wherever they
+ * are. If neither or both have times, the tags do.
+ */
 export class LyricsFinder {
   /** What the tags say, so that a music file is read only once. */
   private readonly embedded = new Map<number, Promise<Lyrics | null>>();
@@ -30,7 +33,10 @@ export class LyricsFinder {
       // A file that cannot be read now gets another chance the next time.
       lyrics.catch(() => this.embedded.delete(song.id));
     }
-    return (await lyrics.catch(() => null)) ?? this.readFile(song);
+    const inTags = await lyrics.catch(() => null);
+    if (inTags?.kind === 'synced') return inTags;
+    const inFile = await this.readFile(song);
+    return inFile?.kind === 'synced' ? inFile : (inTags ?? inFile);
   }
 
   /** Files may have changed. */

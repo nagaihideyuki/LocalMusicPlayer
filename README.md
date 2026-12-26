@@ -166,7 +166,8 @@ its maker leaves the music alone.
 - Before Android 8.1, a phone may come without a decoder for FLAC. The app then passes over the song.
 - **Lyrics come from your files only.** Many MP3 files have none, or have them without times. Then there is
   nothing to follow and nothing to tap.
-- Lyrics inside a song win over the `.lrc` file next to it, even if only the file has times.
+- If a song has lyrics inside and a `.lrc` file next to it, the ones with times win. If both or neither have
+  times, the ones inside do.
 - A `.lrc` file has to be in UTF-8, UTF-16 or Windows Latin. Old files in Shift JIS or GBK show wrong letters.
   Songs that were added as single files, and all songs on iOS, are copied without the `.lrc` file next to them.
 - MP3 files with a variable bit rate normally say so at their beginning. In one that does not, Android's

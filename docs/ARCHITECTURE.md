@@ -152,7 +152,8 @@ scans from bringing the song back.
    found stays in memory for the last 100 songs. A new import or scan empties that memory.
 2. **Read.** `readLyrics` in `audioFile.ts` looks at every tag that can hold lyrics: `SYLT`, `USLT` and
    `TXXX` in MP3, `LYRICS` and its relatives in FLAC, OGG and Opus, `©lyr` in M4A, and APEv2. Lines with
-   times win over lines without. Only if the file has no lyrics at all, `song.lrc` next to `song.mp3` counts.
+   times win over lines without. Unless there are lines with times, `song.lrc` next to `song.mp3` is read too,
+   and wins if it has them. Without times, it only counts if the song has no lyrics itself.
    It is read each time, because it is small and may be edited.
 3. **Understand.** `lyrics.ts` turns the text into lines: several times before one line, `[offset:]`, times of
    single words, translations with the same time. Fewer than two lines with times count as plain text.
