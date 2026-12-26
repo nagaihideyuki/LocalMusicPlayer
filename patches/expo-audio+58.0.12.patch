@@ -1,0 +1,403 @@
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
+index 6c81fce..8050c8e 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
+@@ -10,6 +10,8 @@ import android.media.AudioFocusRequest
+ import android.media.AudioManager
+ import android.net.Uri
+ import android.os.Build
++import android.os.Handler
++import android.os.Looper
+ import android.util.Log
+ import androidx.core.content.ContextCompat
+ import androidx.core.net.toUri
+@@ -107,7 +109,8 @@ class AudioModule : Module() {
+         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+           focusAcquired = false
+           allPlayables.forEach { playable ->
+-            if (playable.isPlaying) {
++            // `isPlaying` is false while a song is still loading. It would then start during the call.
++            if (playable.hasActivePlaybackIntent()) {
+               playable.isPaused = true
+               playable.pause()
+             }
+@@ -122,7 +125,7 @@ class AudioModule : Module() {
+           } else {
+             focusAcquired = false
+             allPlayables.forEach { playable ->
+-              if (playable.isPlaying) {
++              if (playable.hasActivePlaybackIntent()) {
+                 playable.isPaused = true
+                 playable.pause()
+               }
+@@ -238,7 +241,9 @@ class AudioModule : Module() {
+             .build()
+         )
+         setAcceptsDelayedFocusGain(true)
+-        setOnAudioFocusChangeListener(audioFocusChangeListener)
++        // Without a handler, Android calls the listener on the thread that asked for the AudioManager
++        // first. That is the JS thread, where a call would have to wait until JS has nothing to do.
++        setOnAudioFocusChangeListener(audioFocusChangeListener, Handler(Looper.getMainLooper()))
+         build()
+       }
+       audioFocusRequest?.let {
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioPlaylist.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioPlaylist.kt
+index bf3f9c5..f88c4a5 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioPlaylist.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioPlaylist.kt
+@@ -29,7 +29,9 @@ class AudioPlaylist(
+     .setLooper(context.mainLooper)
+     .setAudioAttributes(AudioAttributes.DEFAULT, false)
+     .setHandleAudioBecomingNoisy(true)
+-    .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory))
++    .setMediaSourceFactory(
++      DefaultMediaSourceFactory(context, ExactSeekingExtractorsFactory()).setDataSourceFactory(dataSourceFactory)
++    )
+     .build(),
+   appContext = appContext,
+   updateInterval = updateInterval,
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/ExactMp3Seeking.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/ExactMp3Seeking.kt
+new file mode 100644
+index 0000000..7b07f5a
+--- /dev/null
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/ExactMp3Seeking.kt
+@@ -0,0 +1,72 @@
++package expo.modules.audio
++
++import android.net.Uri
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.extractor.DefaultExtractorsFactory
++import androidx.media3.extractor.Extractor
++import androidx.media3.extractor.ExtractorInput
++import androidx.media3.extractor.ExtractorsFactory
++import androidx.media3.extractor.ForwardingExtractorInput
++import androidx.media3.extractor.PositionHolder
++import androidx.media3.extractor.mp3.Mp3Extractor
++
++// The first frame of an MP3 file with a variable bit rate (the "Xing" frame):
++// a mark, four bytes that say which of the next fields exist, frames, bytes, table of contents, more.
++private const val MARK = "Xing"
++private val MARK_POSITIONS = intArrayOf(36, 21, 13) // Depends on the MPEG version and the channels.
++private const val HAS_FRAMES = 1
++private const val HAS_BYTES = 2
++private const val HAS_TABLE = 4
++private const val TABLE_SIZE = 100
++
++// The table of contents of an MP3 file knows 100 places only, each to 1/256 of the file. A seek ends
++// up to seconds away from its target, and because the player believes the table, every position that
++// it reports from then on is wrong by as much. Media3 can count the frames up to the target instead
++// (`FLAG_ENABLE_INDEX_SEEKING`), but does so only for files without a table. So the table is hidden.
++@UnstableApi
++internal class ExactSeekingExtractorsFactory : ExtractorsFactory {
++  private val factory =
++    DefaultExtractorsFactory().setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
++
++  override fun createExtractors(): Array<Extractor> = exact(factory.createExtractors())
++
++  override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
++    exact(factory.createExtractors(uri, responseHeaders))
++
++  private fun exact(extractors: Array<Extractor>): Array<Extractor> = Array(extractors.size) {
++    val extractor = extractors[it]
++    if (extractor.underlyingImplementation is Mp3Extractor) ExactMp3Extractor(extractor) else extractor
++  }
++}
++
++@UnstableApi
++private class ExactMp3Extractor(private val extractor: Extractor) : Extractor by extractor {
++  override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int =
++    extractor.read(InputWithoutTable(input), seekPosition)
++
++  // Kotlin passes on only the methods that have no default in Java.
++  override fun getUnderlyingImplementation(): Extractor = extractor.underlyingImplementation
++}
++
++@UnstableApi
++private class InputWithoutTable(input: ExtractorInput) : ForwardingExtractorInput(input) {
++  // This is how the extractor looks at the whole first frame before it decides how to seek.
++  override fun peekFully(target: ByteArray, offset: Int, length: Int) {
++    super.peekFully(target, offset, length)
++    if (length > TABLE_SIZE && target[offset] == 0xFF.toByte()) removeTable(target, offset, offset + length)
++  }
++
++  // Moves up what follows the table, which includes the silence to skip between two songs.
++  private fun removeTable(frame: ByteArray, start: Int, end: Int) {
++    val mark = MARK_POSITIONS.map { start + it }.find { it + 8 <= end && String(frame, it, 4, Charsets.ISO_8859_1) == MARK }
++      ?: return
++    val fields = frame[mark + 7].toInt()
++    var table = mark + 8
++    if (fields and HAS_FRAMES != 0) table += 4
++    if (fields and HAS_BYTES != 0) table += 4
++    if (fields and HAS_TABLE == 0 || table + TABLE_SIZE > end) return
++
++    frame[mark + 7] = (fields and HAS_TABLE.inv()).toByte()
++    frame.copyInto(frame, table, table + TABLE_SIZE, end)
++  }
++}
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt
+index 53c36f7..951aba3 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt
+@@ -12,7 +12,10 @@ import android.graphics.Bitmap
+ import android.graphics.BitmapFactory
+ import android.os.Build
+ import android.os.Bundle
++import android.os.Handler
+ import android.os.IBinder
++import android.os.Looper
++import android.os.SystemClock
+ import androidx.annotation.OptIn
+ import androidx.core.app.NotificationCompat
+ import androidx.media3.common.ForwardingPlayer
+@@ -53,6 +56,14 @@ class AudioControlsService : MediaSessionService() {
+   private var artworkLoadJob: Job? = null
+   private val notificationId: Int
+     get() = currentPlayable?.hashCode() ?: CHANNEL_ID.hashCode()
++  private var foregroundNotificationId: Int? = null
++  private var lastNotificationTime = 0L
++
++  private val notificationHandler = Handler(Looper.getMainLooper()) {
++    lastNotificationTime = SystemClock.elapsedRealtime()
++    postOrStartForegroundNotificationNow(startInForeground = false)
++    true
++  }
+ 
+   private var weakContext: WeakReference<AppContext>? = null
+   var appContext: AppContext?
+@@ -71,6 +82,7 @@ class AudioControlsService : MediaSessionService() {
+     val currentPlayer = playable?.player
+     val context = appContext
+     if (playable == null || currentPlayer == null || context == null) {
++      foregroundNotificationId = null
+       stopForeground(STOP_FOREGROUND_REMOVE)
+       return super.onStartCommand(intent, flags, startId)
+     }
+@@ -113,6 +125,7 @@ class AudioControlsService : MediaSessionService() {
+       } else {
+         startForeground(notificationId, notification)
+       }
++      foregroundNotificationId = notificationId
+     } catch (e: Exception) {
+       appContext?.jsLogger?.error(
+         getPlaybackServiceErrorMessage("Failed to promote the expo-audio playback service to foreground"),
+@@ -358,16 +371,20 @@ class AudioControlsService : MediaSessionService() {
+     session.setMediaButtonPreferences(mediaButtons)
+   }
+ 
++  // One change of the song asks for about ten updates, and Android drops the updates of an app that
++  // posts more than five per second. The dropped ones are the last ones, so the lock screen would go on
++  // showing the song before. Therefore updates are collected, except the one that takes the service to
++  // the foreground.
+   private fun postOrStartForegroundNotification(startInForeground: Boolean) {
+-    if (startInForeground) {
++    if (startInForeground && foregroundNotificationId != notificationId) {
+       postOrStartForegroundNotificationNow(startInForeground = true)
+       return
+     }
+-    appContext?.let {
+-      it.mainQueue.launch {
+-        postOrStartForegroundNotificationNow(startInForeground = false)
+-      }
+-    } ?: postOrStartForegroundNotificationNow(startInForeground = false)
++    if (!notificationHandler.hasMessages(MSG_POST_NOTIFICATION)) {
++      val next = lastNotificationTime + NOTIFICATION_INTERVAL_MS
++      val delay = (next - SystemClock.elapsedRealtime()).coerceAtLeast(0)
++      notificationHandler.sendEmptyMessageDelayed(MSG_POST_NOTIFICATION, delay)
++    }
+   }
+ 
+   private fun postOrStartForegroundNotificationNow(startInForeground: Boolean) {
+@@ -385,6 +402,7 @@ class AudioControlsService : MediaSessionService() {
+         } else {
+           startForeground(notificationId, notification)
+         }
++        foregroundNotificationId = notificationId
+       } catch (e: Exception) {
+         appContext?.jsLogger?.error(
+           getPlaybackServiceErrorMessage("Failed to start the expo-audio foreground service for lock screen controls"),
+@@ -504,6 +522,7 @@ class AudioControlsService : MediaSessionService() {
+     clearArtwork()
+     playable?.assignBasicMediaSession()
+     currentPlayable = null
++    foregroundNotificationId = null
+     stopForeground(STOP_FOREGROUND_REMOVE)
+   }
+ 
+@@ -646,6 +665,7 @@ class AudioControlsService : MediaSessionService() {
+   override fun onDestroy() {
+     super.onDestroy()
+ 
++    notificationHandler.removeCallbacksAndMessages(null)
+     removePlayerListener()
+     clearArtwork()
+     scope.cancel()
+@@ -685,6 +705,8 @@ class AudioControlsService : MediaSessionService() {
+ 
+   companion object {
+     private const val CHANNEL_ID = "expo_audio_channel"
++    private const val MSG_POST_NOTIFICATION = 1
++    private const val NOTIFICATION_INTERVAL_MS = 400L
+     private const val ACTION_PLAY = "expo.modules.audio.action.PLAY"
+     private const val ACTION_PAUSE = "expo.modules.audio.action.PAUSE"
+     private const val ACTION_TOGGLE = "expo.modules.audio.action.TOGGLE"
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/MetadataInjectingPlayer.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/MetadataInjectingPlayer.kt
+index 18203a3..ee103cf 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/MetadataInjectingPlayer.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/MetadataInjectingPlayer.kt
+@@ -3,13 +3,25 @@ package expo.modules.audio.service
+ import android.os.Handler
+ import android.os.Looper
+ import androidx.core.net.toUri
++import androidx.media3.common.AudioAttributes
++import androidx.media3.common.DeviceInfo
+ import androidx.media3.common.FlagSet
+ import androidx.media3.common.ForwardingPlayer
++import androidx.media3.common.MediaItem
+ import androidx.media3.common.MediaMetadata
++import androidx.media3.common.PlaybackException
++import androidx.media3.common.PlaybackParameters
+ import androidx.media3.common.Player
++import androidx.media3.common.Timeline
++import androidx.media3.common.TrackSelectionParameters
++import androidx.media3.common.Tracks
++import androidx.media3.common.VideoSize
++import androidx.media3.common.text.Cue
++import androidx.media3.common.text.CueGroup
+ import androidx.media3.common.util.UnstableApi
+ import expo.modules.audio.Metadata
+ import java.util.IdentityHashMap
++import androidx.media3.common.Metadata as Media3Metadata
+ 
+ // MediaSession reads artwork from Player.mediaMetadata, but expo-audio lock-screen metadata can
+ // change independently of the underlying MediaItem. This wrapper lets the session observe those
+@@ -79,9 +91,15 @@ internal class MetadataInjectingPlayer(
+     }
+   }
+ 
++  // Each event is forwarded by hand. `Player.Listener by listener` does not do it, because Kotlin does
++  // not delegate the default methods of a Java interface, and `Player.Listener` has no other methods.
++  // Without them, the media session does not notice when the playlist, the position or the state
++  // changes, and Media3 throws "Invalid PlayerInfo update" as soon as the current index lies beyond the
++  // end of the playlist that the session knows.
++  @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+   private inner class MetadataForwardingListener(
+     private val listener: Player.Listener
+-  ) : Player.Listener by listener {
++  ) : Player.Listener {
+     override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+       listener.onMediaMetadataChanged(this@MetadataInjectingPlayer.mediaMetadata)
+     }
+@@ -89,5 +107,113 @@ internal class MetadataInjectingPlayer(
+     override fun onEvents(player: Player, events: Player.Events) {
+       listener.onEvents(this@MetadataInjectingPlayer, events)
+     }
++
++    override fun onTimelineChanged(timeline: Timeline, reason: Int) =
++      listener.onTimelineChanged(timeline, reason)
++
++    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) =
++      listener.onMediaItemTransition(mediaItem, reason)
++
++    override fun onTracksChanged(tracks: Tracks) =
++      listener.onTracksChanged(tracks)
++
++    override fun onPlaylistMetadataChanged(mediaMetadata: MediaMetadata) =
++      listener.onPlaylistMetadataChanged(mediaMetadata)
++
++    override fun onIsLoadingChanged(isLoading: Boolean) =
++      listener.onIsLoadingChanged(isLoading)
++
++    override fun onLoadingChanged(isLoading: Boolean) =
++      listener.onLoadingChanged(isLoading)
++
++    override fun onAvailableCommandsChanged(availableCommands: Player.Commands) =
++      listener.onAvailableCommandsChanged(availableCommands)
++
++    override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) =
++      listener.onTrackSelectionParametersChanged(parameters)
++
++    override fun onPlayerStateChanged(playWhenReady: Boolean, playbackState: Int) =
++      listener.onPlayerStateChanged(playWhenReady, playbackState)
++
++    override fun onPlaybackStateChanged(playbackState: Int) =
++      listener.onPlaybackStateChanged(playbackState)
++
++    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) =
++      listener.onPlayWhenReadyChanged(playWhenReady, reason)
++
++    override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) =
++      listener.onPlaybackSuppressionReasonChanged(playbackSuppressionReason)
++
++    override fun onIsPlayingChanged(isPlaying: Boolean) =
++      listener.onIsPlayingChanged(isPlaying)
++
++    override fun onRepeatModeChanged(repeatMode: Int) =
++      listener.onRepeatModeChanged(repeatMode)
++
++    override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) =
++      listener.onShuffleModeEnabledChanged(shuffleModeEnabled)
++
++    override fun onPlayerError(error: PlaybackException) =
++      listener.onPlayerError(error)
++
++    override fun onPlayerErrorChanged(error: PlaybackException?) =
++      listener.onPlayerErrorChanged(error)
++
++    override fun onPositionDiscontinuity(reason: Int) =
++      listener.onPositionDiscontinuity(reason)
++
++    override fun onPositionDiscontinuity(
++      oldPosition: Player.PositionInfo,
++      newPosition: Player.PositionInfo,
++      reason: Int
++    ) = listener.onPositionDiscontinuity(oldPosition, newPosition, reason)
++
++    override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) =
++      listener.onPlaybackParametersChanged(playbackParameters)
++
++    override fun onSeekBackIncrementChanged(seekBackIncrementMs: Long) =
++      listener.onSeekBackIncrementChanged(seekBackIncrementMs)
++
++    override fun onSeekForwardIncrementChanged(seekForwardIncrementMs: Long) =
++      listener.onSeekForwardIncrementChanged(seekForwardIncrementMs)
++
++    override fun onMaxSeekToPreviousPositionChanged(maxSeekToPreviousPositionMs: Long) =
++      listener.onMaxSeekToPreviousPositionChanged(maxSeekToPreviousPositionMs)
++
++    override fun onAudioSessionIdChanged(audioSessionId: Int) =
++      listener.onAudioSessionIdChanged(audioSessionId)
++
++    override fun onAudioAttributesChanged(audioAttributes: AudioAttributes) =
++      listener.onAudioAttributesChanged(audioAttributes)
++
++    override fun onVolumeChanged(volume: Float) =
++      listener.onVolumeChanged(volume)
++
++    override fun onSkipSilenceEnabledChanged(skipSilenceEnabled: Boolean) =
++      listener.onSkipSilenceEnabledChanged(skipSilenceEnabled)
++
++    override fun onDeviceInfoChanged(deviceInfo: DeviceInfo) =
++      listener.onDeviceInfoChanged(deviceInfo)
++
++    override fun onDeviceVolumeChanged(volume: Int, muted: Boolean) =
++      listener.onDeviceVolumeChanged(volume, muted)
++
++    override fun onVideoSizeChanged(videoSize: VideoSize) =
++      listener.onVideoSizeChanged(videoSize)
++
++    override fun onSurfaceSizeChanged(width: Int, height: Int) =
++      listener.onSurfaceSizeChanged(width, height)
++
++    override fun onRenderedFirstFrame() =
++      listener.onRenderedFirstFrame()
++
++    override fun onCues(cues: List<Cue>) =
++      listener.onCues(cues)
++
++    override fun onCues(cueGroup: CueGroup) =
++      listener.onCues(cueGroup)
++
++    override fun onMetadata(metadata: Media3Metadata) =
++      listener.onMetadata(metadata)
+   }
+ }
