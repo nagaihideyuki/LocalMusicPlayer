@@ -177,3 +177,7 @@ its maker leaves the music alone.
 - **iOS** gives apps no access to the music of other apps, and takes back access to a folder when the app
   closes. So songs are copied into the app there. The iOS version is written and passes its tests, but has
   never been built with Xcode.
+
+## Licence
+
+[MIT](LICENSE). The libraries it uses have their own licences.
